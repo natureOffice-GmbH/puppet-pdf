@@ -82,62 +82,67 @@ app.use(
     const browser = await puppeteer.launch({
       args: ["--no-sandbox", "--disable-setuid-sandbox"],
     });
-    const page = await browser.newPage();
-    await page.goto(url, {
-      waitUntil: "networkidle0",
-    });
-    // get config from meta tags of target site
-    // the meta tags must have a name starting with "puppet:"
-    const metaTags = await page.evaluate(() => {
-      const namespace = "puppet";
-      return [...document.querySelectorAll(`meta[name^=${namespace}\\:]`)].map(
-        (element) => {
-          return { key: element.name.split(":")[1], value: element.content };
+    // Close Chrome on every path: a failed goto/pdf used to leave the process
+    // running until the container ran out of threads (pthread_create EAGAIN).
+    try {
+      const page = await browser.newPage();
+      await page.goto(url, {
+        waitUntil: "networkidle0",
+      });
+      // get config from meta tags of target site
+      // the meta tags must have a name starting with "puppet:"
+      const metaTags = await page.evaluate(() => {
+        const namespace = "puppet";
+        return [...document.querySelectorAll(`meta[name^=${namespace}\\:]`)].map(
+          (element) => {
+            return { key: element.name.split(":")[1], value: element.content };
+          }
+        );
+      });
+      const cfg = {};
+      metaTags.forEach((tag) => {
+        try {
+          // try to eval the content...
+          cfg[tag.key] = JSON.parse(tag.value);
+        } catch (e) {
+          // in case of error use the content as it is...
+          cfg[tag.key] = tag.value;
         }
-      );
-    });
-    const cfg = {};
-    metaTags.forEach((tag) => {
-      try {
-        // try to eval the content...
-        cfg[tag.key] = JSON.parse(tag.value);
-      } catch (e) {
-        // in case of error use the content as it is...
-        cfg[tag.key] = tag.value;
+      });
+      //
+      const DefaultPDFOptions = {
+        scale: 1,
+        displayHeaderFooter: false,
+        headerTemplate: "",
+        footerTemplate: "",
+        printBackground: false,
+        landscape: false,
+        pageRanges: "1-1",
+        format: "",
+        width: "21cm",
+        height: "29cm",
+        preferCSSPageSize: false,
+        margin: { top: "1cm", right: "1cm", bottom: "1cm", left: "1cm" },
+        omitBackground: false,
+        timeout: 30 * 1000,
+      };
+
+      const pdfStream = await page.pdf({
+        ...DefaultPDFOptions,
+        ...cfg,
+      });
+
+      if ("download" in ctx.request.query) {
+        ctx.response.attachment(
+          `${ctx.request.query.download || cfg.filename || v4()}.pdf`
+        );
       }
-    });
-    //
-    const DefaultPDFOptions = {
-      scale: 1,
-      displayHeaderFooter: false,
-      headerTemplate: "",
-      footerTemplate: "",
-      printBackground: false,
-      landscape: false,
-      pageRanges: "1-1",
-      format: "",
-      width: "21cm",
-      height: "29cm",
-      preferCSSPageSize: false,
-      margin: { top: "1cm", right: "1cm", bottom: "1cm", left: "1cm" },
-      omitBackground: false,
-      timeout: 30 * 1000,
-    };
-
-    const pdfStream = await page.pdf({
-      ...DefaultPDFOptions,
-      ...cfg,
-    });
-
-    if ("download" in ctx.request.query) {
-      ctx.response.attachment(
-        `${ctx.request.query.download || cfg.filename || v4()}.pdf`
-      );
+      ctx.set("Content-Type", "application/pdf");
+      ctx.set("Content-Length", pdfStream.length);
+      ctx.body = Buffer.from(pdfStream);
+    } finally {
+      await browser.close();
     }
-    ctx.set("Content-Type", "application/pdf");
-    ctx.set("Content-Length", pdfStream.length);
-    ctx.body = Buffer.from(pdfStream);
-    await browser.close();
   })
 );
 
